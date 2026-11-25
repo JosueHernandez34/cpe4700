@@ -27,6 +27,7 @@ typedef _Atomic(double) atomic_double;
 static atomic_long encoder_count[2] = {0};
 static atomic_double encoder_speed[2] = {0};
 static atomic_bool running = true;
+static atomic_long encoder_heartbeat[2] = {0};   // counts worker loop passes (edges and 50 ms timeouts), for stall checks
 
 static void *encoder_worker(void *arg);
 static int enc_init_inst(int encoder_id, int line_a_offset,
@@ -125,6 +126,7 @@ static void *encoder_worker(void *arg)
 
     while (atomic_load(&running))
     {
+        atomic_fetch_add(&encoder_heartbeat[encoder_id], 1);
         int event_status = gpiod_line_event_wait(line_a[encoder_id], &timeout);
 
         if (event_status > 0)
@@ -180,6 +182,13 @@ double enc_get_speed(int encoder)
 {
     if (encoder != 0 && encoder != 1) return -1;
     return atomic_load(&encoder_speed[encoder]);
+}
+
+// Number of loop passes this encoder's worker thread has made. It grows at least every 50 ms while the thread is alive.
+long enc_heartbeat(int encoder)
+{
+    if (encoder != 0 && encoder != 1) return -1;
+    return atomic_load(&encoder_heartbeat[encoder]);
 }
 
 int enc_cleanup(void)

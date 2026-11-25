@@ -50,6 +50,10 @@ double gp_get_axis(int axis);
 // <linux/input.h>, for example BTN_SOUTH or BTN_START.
 int gp_get_button(int code);
 
+// Worker loop passes so far. While a controller is connected it grows at least every 100 ms (the poll timeout);
+// while none is connected it grows every 0.5 s (the reconnect wait). Used to notice a stalled thread.
+long gp_heartbeat(void);
+
 // Stops the thread and closes the device.
 int gp_cleanup(void);
 

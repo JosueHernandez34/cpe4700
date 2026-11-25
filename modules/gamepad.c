@@ -39,6 +39,7 @@ static atomic_double axis_value[GP_AXIS_COUNT];
 static atomic_char   button_state[KEY_MAX + 1];
 static atomic_bool   connected = false;
 static atomic_bool   running = false;
+static atomic_long   heartbeat = 0;      // counts worker loop passes, for stall checks
 static pthread_t     thread_id;
 
 // Used only by the worker thread (and by gp_init before it starts).
@@ -175,6 +176,7 @@ static void *gamepad_worker(void *arg)
     (void)arg;
 
     while (atomic_load(&running)) {
+        atomic_fetch_add(&heartbeat, 1);
         if (fd < 0 && open_device() < 0) {
             usleep(RECONNECT_MS * 1000);
             continue;
@@ -242,6 +244,11 @@ int gp_get_button(int code)
     if (code < 0 || code > KEY_MAX)
         return 0;
     return atomic_load(&button_state[code]);
+}
+
+long gp_heartbeat(void)
+{
+    return atomic_load(&heartbeat);
 }
 
 int gp_cleanup(void)
