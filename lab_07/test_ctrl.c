@@ -55,6 +55,26 @@ int main(void)
     c = armed_ctrl(); in.pitch = THETA0_DEG; ctrl_update(&c, &in, &o);
     CHECK(fabs(o.left) < 1e-9, "zero error gives zero duty (no deadband chatter at zero)");
 
+    /* Deadband switch (tuning window): off leaves the PID output untouched. */
+    c = armed_ctrl(); c.deadband_on = 0; in.pitch = THETA0_DEG + 2.0; ctrl_update(&c, &in, &o);
+    CHECK(fabs(o.left - o.pid_output) < 1e-12 && fabs(o.right - o.pid_output) < 1e-12, "deadband off: wheel commands equal the PID output");
+    c = armed_ctrl(); c.deadband_on = 0; in.pitch = THETA0_DEG - 2.0; ctrl_update(&c, &in, &o);
+    CHECK(fabs(o.left - o.pid_output) < 1e-12 && o.left < 0, "deadband off works in reverse too");
+    c = armed_ctrl(); in.pitch = THETA0_DEG + 2.0; ctrl_update(&c, &in, &o);
+    CHECK(o.left > o.pid_output, "deadband on (the default) still lifts the output");
+    ctrl_init(&c);
+    CHECK(c.deadband_on == 1, "deadband compensation is on by default");
+    in.pitch = THETA0_DEG;
+
+    /* Modes: free balance ignores Kv and the sticks, hold + drive uses them. */
+    CHECK(ctrl_mode_kv(MODE_FREE, 0.001) == 0.0 && ctrl_mode_kv(MODE_DRIVE, 0.001) == 0.001, "free balance forces Kv to 0, hold + drive keeps it");
+    CHECK(ctrl_mode_speed_target(MODE_FREE, 500.0, -1.0) == 0.0, "free balance: typed speed and left stick are ignored");
+    CHECK(fabs(ctrl_mode_speed_target(MODE_DRIVE, 500.0, 0.0) - 500.0) < 1e-9, "hold + drive: the typed speed is the target with the stick centred");
+    CHECK(fabs(ctrl_mode_speed_target(MODE_DRIVE, 500.0, -0.25) - (500.0 + 0.25 * SPEED_MAX)) < 1e-9, "hold + drive: the left stick adds to the typed speed");
+    CHECK(ctrl_mode_speed_target(MODE_DRIVE, 1500.0, -1.0) == SPEED_MAX && ctrl_mode_speed_target(MODE_DRIVE, -1500.0, 1.0) == -SPEED_MAX,
+          "hold + drive: the sum is clamped to +/-SPEED_MAX");
+    CHECK(ctrl_mode_steer(MODE_FREE, -1.0) == 0.0 && ctrl_mode_steer(MODE_DRIVE, -1.0) == ROBOT_STEER_SIGN, "right stick steers only in hold + drive");
+
     /* Steering: uL = u - usteer, uR = u + usteer. */
     c = armed_ctrl(); in.pitch = THETA0_DEG + 1; in.steer = 1; ctrl_update(&c, &in, &o);
     CHECK(o.right == o.left, "no steering at a standstill (speed command 0): the robot does not pivot");

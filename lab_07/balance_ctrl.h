@@ -73,6 +73,7 @@ typedef struct {
     int    tripped;       /* latched: tip-over seen, motors stay off */
     int    in_band_ms;
     int    block_rest_ms;
+    int    deadband_on;   /* 1 = add the Lab 04 deadband compensation (default), 0 = leave it out (tuning window switch) */
     int    stops_valid;   /* 0 = no block stops known (stopper removed): block-rest trip is off */
     double stop_fwd, stop_back;   /* block stops, deg from the zero (forward positive, back negative) */
 } ctrl_t;
@@ -99,6 +100,17 @@ void ctrl_set_stops(ctrl_t *c, double fwd, double back);   /* from the calibrati
  * (negative RX) = left turn. Both inputs are -1 .. +1 after the pad's own deadzone. */
 double ctrl_stick_speed(double ly);    /* target speed, edges/s */
 double ctrl_stick_steer(double rx);    /* steering, -1 .. +1, +1 = left turn */
+
+/* Tuning-window modes.
+ *   MODE_FREE   free balance: Kv is forced to 0 (pure pitch PID), the sticks are ignored, the speed target is 0.
+ *               The robot rolls back and forth as it balances.
+ *   MODE_DRIVE  hold + drive: Kv as set in the window, the speed target is the typed value plus the left stick,
+ *               the right stick steers. (With Kv = 0 the speed target has no effect on the pitch.) */
+#define MODE_FREE   0
+#define MODE_DRIVE  1
+double ctrl_mode_kv(int mode, double kv);
+double ctrl_mode_speed_target(int mode, double typed_speed, double ly);   /* edges/s, clamped to +/-SPEED_MAX */
+double ctrl_mode_steer(int mode, double rx);
 
 /* Move the speed command toward target at SPEED_SLEW (call every loop pass with dt in seconds). */
 void ctrl_set_speed(ctrl_t *c, double target, double dt);

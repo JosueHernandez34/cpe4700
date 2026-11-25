@@ -19,6 +19,7 @@ void ctrl_init(ctrl_t *c)
     c->tripped = 0;
     c->in_band_ms = 0;
     c->block_rest_ms = 0;
+    c->deadband_on = 1;
     c->stops_valid = 1;
     c->stop_fwd  = STOP_FWD_RAW_DEG  - PITCH_ZERO_DEFAULT_DEG;
     c->stop_back = STOP_BACK_RAW_DEG - PITCH_ZERO_DEFAULT_DEG;
@@ -53,6 +54,22 @@ double ctrl_stick_speed(double ly)
 double ctrl_stick_steer(double rx)
 {
     return clamp(-rx * ROBOT_STEER_SIGN, 1.0);
+}
+
+double ctrl_mode_kv(int mode, double kv)
+{
+    return mode == MODE_DRIVE ? kv : 0.0;
+}
+
+double ctrl_mode_speed_target(int mode, double typed_speed, double ly)
+{
+    if (mode != MODE_DRIVE) return 0.0;
+    return clamp(typed_speed + ctrl_stick_speed(ly), SPEED_MAX);
+}
+
+double ctrl_mode_steer(int mode, double rx)
+{
+    return mode == MODE_DRIVE ? ctrl_stick_steer(rx) : 0.0;
 }
 
 void ctrl_set_speed(ctrl_t *c, double target, double dt)
@@ -138,9 +155,10 @@ int ctrl_update(ctrl_t *c, const ctrl_in_t *in, ctrl_out_t *out)
     double d = c->kd * (-in->pitch_rate);
     out->pid_output = DRIVE_SIGN * (p + i + d);
 
-    /* Lab 04 deadband compensation, ramped through zero. */
+    /* Lab 04 deadband compensation, ramped through zero (can be switched off in the tuning window). */
     double u = out->pid_output;
-    u += (fabs(u) >= DEADBAND_RAMP ? (u > 0 ? 1.0 : -1.0) : u / DEADBAND_RAMP) * DEADBAND_DUTY;
+    if (c->deadband_on)
+        u += (fabs(u) >= DEADBAND_RAMP ? (u > 0 ? 1.0 : -1.0) : u / DEADBAND_RAMP) * DEADBAND_DUTY;
 
     /* Steering strength grows with speed, so the robot veers while moving and does not pivot at a standstill. */
     double usteer = clamp(in->steer, 1.0) * STEER_DUTY * ctrl_steer_scale(c);
