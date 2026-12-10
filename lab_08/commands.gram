@@ -1,0 +1,11 @@
+#JSGF V1.0;
+
+grammar commands;
+
+public <command> =
+    cat |
+    dog |
+    student |
+    teacher |
+    help |
+    exit ;
