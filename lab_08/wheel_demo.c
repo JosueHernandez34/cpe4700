@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <time.h>
 #include "pwm.h"
+#include "encoder.h"
 #include "robot_params.h"
 #include "voice_thread.h"
 
@@ -46,7 +47,12 @@ int main(int argc, char **argv)
     memset(shp, 0, sizeof *shp);
     voice_shared_t *shared_p = shp;
 #define sh (*shared_p)
-    const char *model = argc > 1 ? argv[1] : "/home/user-4700/vosk-models/vosk-model-small-en-us-0.15";
+    const char *model = "/home/user-4700/vosk-models/vosk-model-small-en-us-0.15", *csv_path = "lab08_wheels.csv";
+    for (int i = 1; i < argc; i++) {                              /* [model folder] [--csv FILE] */
+        if (!strcmp(argv[i], "--csv") && i + 1 < argc) csv_path = argv[++i];
+        else if (argv[i][0] != '-') model = argv[i];
+        else { fprintf(stderr, "unknown option %s\n", argv[i]); return 1; }
+    }
     const char *su = getenv("SUDO_UID");
     if (geteuid() == 0 && su) {
         uid_t uid = (uid_t)atoi(su); gid_t gid = getenv("SUDO_GID") ? (gid_t)atoi(getenv("SUDO_GID")) : uid;
@@ -67,9 +73,10 @@ int main(int argc, char **argv)
         if (voice_start(&sh, model)) return 1;                   /* not root: PWM will fail below, but the speech part can be tested */
     }
     if (pwm_init() != 0) { fprintf(stderr, "pwm_init failed (run with sudo)\n"); if (speech_pid > 0) kill(speech_pid, SIGINT); return 1; }
+    if (enc_init() != 0) { fprintf(stderr, "enc_init failed (run with sudo)\n"); if (speech_pid > 0) kill(speech_pid, SIGINT); pwm_cleanup(); return 1; }
     pwm_set_duty(ROBOT_LEFT_CH, 0.0f); pwm_set_duty(ROBOT_RIGHT_CH, 0.0f);
-    FILE *f = fopen("lab08_wheels.csv", "w");
-    if (f) fprintf(f, "time_ms,recognized_command,audio_feedback,target_speed,target_turn,pitch_deg,pitch_target_deg,left_pwm,right_pwm\n");
+    FILE *f = fopen(csv_path, "w");
+    if (f) fprintf(f, "time_ms,recognized_command,audio_feedback,target_speed,target_turn,pitch_deg,pitch_target_deg,left_pwm,right_pwm,measured_speed\n");
     printf("Wheel demo (voice only, no gamepad). Robot on a block! Say: forward reverse left right fast slow stop. Wheels stop %.0f s after the last word. Ctrl+C = stop.\n", WATCHDOG_S);
     double t0 = now_s(), last_cmd = t0;
     unsigned seen = 0;
@@ -86,10 +93,12 @@ int main(int argc, char **argv)
         double l = shape(base - TURN_GAIN * turn), r = shape(base + TURN_GAIN * turn);
         pwm_set_duty(ROBOT_LEFT_CH, (float)l); pwm_set_duty(ROBOT_RIGHT_CH, (float)r);
         if (fb) { printf("  wheels: left %+.2f right %+.2f\n", l, r); fflush(stdout); }
-        if (f) fprintf(f, "%ld,%s,%d,%.1f,%.3f,0,0,%.3f,%.3f\n", (long)((t - t0) * 1000), w, fb, speed, turn, l, r);
+        if (f) fprintf(f, "%ld,%s,%d,%.1f,%.3f,0,0,%.3f,%.3f,%.1f\n", (long)((t - t0) * 1000), w, fb, speed, turn, l, r,
+                       0.5 * (enc_get_speed(ROBOT_LEFT_CH) + enc_get_speed(ROBOT_RIGHT_CH)));
     }
     pwm_set_duty(ROBOT_LEFT_CH, 0.0f); pwm_set_duty(ROBOT_RIGHT_CH, 0.0f);
     if (speech_pid > 0) { kill(speech_pid, SIGINT); waitpid(speech_pid, NULL, 0); } else voice_stop();
+    enc_cleanup();
     pwm_cleanup();
     if (f) fclose(f);
     printf("\nwheels stopped\n");

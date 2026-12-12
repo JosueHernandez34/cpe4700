@@ -120,7 +120,7 @@ static int list_threads(char *buf, size_t len)
 int main(int argc, char **argv)
 {
     const char *dev = NULL;
-    double kp = KP, ki = KI, kd = KD, kv = KV, theta0 = THETA0_DEG;
+    double kp = KP, ki = KI, kd = KD, kv = 0.0, theta0 = THETA0_DEG;   /* item 1: Kv starts at 0 until the pitch loop alone holds 30 s; --kv overrides */
     int drive = 0, gui = 0, no_deadband = 0, timing = 0;
     double timing_secs = 0.0;
     for (int i = 1; i < argc; i++) {
@@ -195,12 +195,13 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    char stamp[32], fname[160], cname[180], tname[160];
+    char stamp[32], fname[160], dgname[180], cname[180], tname[160];
     time_t wall = time(NULL);
     struct tm tmv;
     localtime_r(&wall, &tmv);
     strftime(stamp, sizeof stamp, "%Y%m%d_%H%M%S", &tmv);
     snprintf(fname, sizeof fname, "lab07thr_%s_th%g_kp%g_ki%g_kd%g%s.csv", stamp, theta0, kp, ki, kd, drive ? "_drive" : "");
+    snprintf(dgname, sizeof dgname, "lab07thr_%s_th%g_kp%g_ki%g_kd%g%s_debug.csv", stamp, theta0, kp, ki, kd, drive ? "_drive" : "");
     snprintf(cname, sizeof cname, "lab07thr_%s_gui_changes.csv", stamp);
     snprintf(tname, sizeof tname, "lab07_timing_%s.csv", stamp);
 
@@ -210,7 +211,7 @@ int main(int argc, char **argv)
         if (!T.changes) { perror(cname); shutdown_hw(); return 1; }
         fprintf(T.changes, "time_ms,theta0_deg,kp,ki,kd,kv,mode,deadband,speed_value_edges_per_s\n");
         tn.theta0_min = lo; tn.theta0_max = hi;
-        tn.d_theta0 = THETA0_DEG; tn.d_kp = KP; tn.d_ki = KI; tn.d_kd = KD; tn.d_kv = KV;
+        tn.d_theta0 = THETA0_DEG; tn.d_kp = KP; tn.d_ki = KI; tn.d_kd = KD; tn.d_kv = 0.0;
         atomic_store(&tn.theta0, theta0); atomic_store(&tn.kp, kp); atomic_store(&tn.ki, ki);
         atomic_store(&tn.kd, kd); atomic_store(&tn.kv, kv);
         atomic_store(&tn.speed_value, 0.0);
@@ -224,6 +225,9 @@ int main(int argc, char **argv)
         T.console_log = fopen(fname, "w");
         if (!T.console_log) { perror(fname); shutdown_hw(); return 1; }
         fprintf(T.console_log, "time_ms,target_speed,measured_speed,pitch_deg,pitch_target_deg,error_deg,pid_output,left_pwm,right_pwm\n");
+        T.console_debug = fopen(dgname, "w");
+        if (!T.console_debug) { perror(dgname); fclose(T.console_log); shutdown_hw(); return 1; }
+        fprintf(T.console_debug, "time_ms,output_after_deadband,pitch_rate_raw_dps,pitch_rate_filtered_dps,pass_time_us,speed_before_filter\n");
     }
     if (timing) {
         T.rec_cap = (long)(timing_secs * 1500.0) + 1000;
@@ -234,7 +238,7 @@ int main(int argc, char **argv)
     printf("Angle %g deg, Kp %g, Ki %g, Kd %g, Kv %g. %s\n", theta0, kp, ki, kd, kv,
            timing ? "TIMING RUN: the PWM is written with 0 only." : (drive ? "Sticks ON." : "Balance in place only: sticks are ignored (add --drive)."));
     if (gui) printf("Tuning window: changes log to %s. Each run writes its own lab07thr_<time>_run<N>_*.csv.\n", cname);
-    else if (!timing) printf("Logging to %s\nHold the robot near %.1f deg; motors go live after %d ms inside +/-%.1f deg.\n", fname, theta0, ARM_HOLD_MS, ARM_BAND_DEG);
+    else if (!timing) printf("Logging to %s (debug columns in %s)\nHold the robot near %.1f deg; motors go live after %d ms inside +/-%.1f deg.\n", fname, dgname, theta0, ARM_HOLD_MS, ARM_BAND_DEG);
 
     if (thr_start(&T) != 0) {
         fprintf(stderr, "could not start the threads\n");
@@ -259,6 +263,7 @@ int main(int argc, char **argv)
     }
     int stuck = thr_shutdown(&T, stdout);
     if (T.console_log) fclose(T.console_log);
+    if (T.console_debug) fclose(T.console_debug);
     if (T.changes) fclose(T.changes);
 
     if (timing) {

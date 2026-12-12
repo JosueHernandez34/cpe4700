@@ -50,7 +50,7 @@ int main(void)
     in.pitch_rate = 0; in.steer = 0;
 
     /* Deadband: a tiny error still gives at least the Lab 04 deadband duty. */
-    c = armed_ctrl(); in.pitch = THETA0_DEG + 2.0; ctrl_update(&c, &in, &o);
+    c = armed_ctrl(); in.pitch = THETA0_DEG + 1.0; ctrl_update(&c, &in, &o);
     CHECK(o.left >= DEADBAND_DUTY && o.pid_output < DEADBAND_DUTY, "deadband compensation lifts a small output");
     c = armed_ctrl(); in.pitch = THETA0_DEG; ctrl_update(&c, &in, &o);
     CHECK(fabs(o.left) < 1e-9, "zero error gives zero duty (no deadband chatter at zero)");
@@ -66,13 +66,12 @@ int main(void)
     CHECK(c.deadband_on == 1, "deadband compensation is on by default");
     in.pitch = THETA0_DEG;
 
-    /* Modes: free balance ignores Kv and the sticks, hold + drive uses them. */
-    CHECK(ctrl_mode_kv(MODE_FREE, 0.001) == 0.0 && ctrl_mode_kv(MODE_DRIVE, 0.001) == 0.001, "free balance forces Kv to 0, hold + drive keeps it");
+    /* Modes: free balance ignores the sticks (the speed loop holds speed 0), hold + drive uses them. */
+    CHECK(ctrl_mode_kv(MODE_FREE, 0.001) == 0.001 && ctrl_mode_kv(MODE_DRIVE, 0.001) == 0.001, "the speed loop (Kv) is active in both modes");
     CHECK(ctrl_mode_speed_target(MODE_FREE, 500.0, -1.0) == 0.0, "free balance: typed speed and left stick are ignored");
-    CHECK(fabs(ctrl_mode_speed_target(MODE_DRIVE, 500.0, 0.0) - 500.0) < 1e-9, "hold + drive: the typed speed is the target with the stick centred");
-    CHECK(fabs(ctrl_mode_speed_target(MODE_DRIVE, 500.0, -0.25) - (500.0 + 0.25 * SPEED_MAX)) < 1e-9, "hold + drive: the left stick adds to the typed speed");
-    CHECK(ctrl_mode_speed_target(MODE_DRIVE, 1500.0, -1.0) == SPEED_MAX && ctrl_mode_speed_target(MODE_DRIVE, -1500.0, 1.0) == -SPEED_MAX,
-          "hold + drive: the sum is clamped to +/-SPEED_MAX");
+    CHECK(ctrl_mode_speed_target(MODE_DRIVE, 500.0, 0.0) == 0.0 && ctrl_mode_speed_target(MODE_DRIVE, 0.0, 0.0) == 0.0, "hold + drive: stick centred (or no pad) = sit still, whatever the speed value says");
+    CHECK(fabs(ctrl_mode_speed_target(MODE_DRIVE, 500.0, -1.0) - 500.0) < 1e-9 && fabs(ctrl_mode_speed_target(MODE_DRIVE, 500.0, 0.5) + 250.0) < 1e-9, "hold + drive: the stick scales the speed value (full stick = the value)");
+    CHECK(fabs(ctrl_mode_speed_target(MODE_DRIVE, 0.0, -1.0) - SPEED_MAX) < 1e-9, "hold + drive: speed value 0 means full stick = SPEED_MAX");
     CHECK(ctrl_mode_steer(MODE_FREE, -1.0) == 0.0 && ctrl_mode_steer(MODE_DRIVE, -1.0) == ROBOT_STEER_SIGN, "right stick steers only in hold + drive");
 
     /* Steering: uL = u - usteer, uR = u + usteer. */
@@ -115,6 +114,16 @@ int main(void)
     in.speed = 0;
     c = armed_ctrl(); ctrl_update(&c, &in, &o);
     CHECK(fabs(o.pitch_target - THETA0_DEG) < 1e-9, "zero command and zero speed keep target at theta0");
+
+    /* Outer speed loop catches a roll-away: wheels rolling forward at speed 0 command lean the target BACK, and the
+     * range setting limits it. */
+    c = armed_ctrl(); in.pitch = THETA0_DEG; in.speed = 1000.0; c.speed_cmd = 0.0; ctrl_update(&c, &in, &o);
+    CHECK(fabs(o.pitch_target - (THETA0_DEG - KV * 1000.0)) < 1e-9 && o.pitch_target < THETA0_DEG, "rolling forward at command 0 leans the target back");
+    in.speed = -1000.0; ctrl_update(&c, &in, &o);
+    CHECK(o.pitch_target > THETA0_DEG, "rolling backward at command 0 leans the target forward");
+    c = armed_ctrl(); c.kv_range = 1.0; in.speed = 100000.0; ctrl_update(&c, &in, &o);
+    CHECK(fabs(o.pitch_target - (THETA0_DEG - 1.0)) < 1e-9, "speed loop limit (kv_range) sets how far the target can move");
+    in.speed = 0;
 
     /* Anti-windup: a long constant error cannot push the I term past I_LIMIT. */
     c = armed_ctrl(); in.pitch = THETA0_DEG + 4;
@@ -180,6 +189,66 @@ int main(void)
     c = armed_ctrl(); in.pitch = NAN; ctrl_update(&c, &in, &o);
     CHECK(c.tripped, "NaN pitch trips the safety");
 
+    /* standstill vs driving gain sets */
+    CHECK(ctrl_drive_weight(0.0) == 0.0, "no speed command: standstill gains only");
+    CHECK(fabs(ctrl_drive_weight(150.0) - 0.5) < 1e-12 && fabs(ctrl_drive_weight(-150.0) - 0.5) < 1e-12, "half the blend speed, either direction: halfway");
+    CHECK(ctrl_drive_weight(DRIVE_GAIN_BLEND) == 1.0 && ctrl_drive_weight(5000.0) == 1.0, "at or above the blend speed: driving gains only");
+    CHECK(fabs(ctrl_blend(0.037, 0.05, 0.0) - 0.037) < 1e-12 && fabs(ctrl_blend(0.037, 0.05, 1.0) - 0.05) < 1e-12, "blend ends are the two sets");
+    CHECK(ctrl_blend(0.037, 0.037, 0.6) == 0.037, "equal sets: blending changes nothing");
+    /* speed feedforward (12/9): off by default; used only while driving or off the balance angle; held below KFF_MAX */
+    c = armed_ctrl(); CHECK(c.kff == 0.0, "kff default is 0 (feedforward off)");
+    in.pitch = THETA0_DEG; in.pitch_rate = 0; in.speed = 1000.0;
+    c = armed_ctrl(); ctrl_update(&c, &in, &o); double base = o.pid_output;
+    c = armed_ctrl(); c.kff = 0.0001; ctrl_update(&c, &in, &o);
+    CHECK(fabs(o.pid_output - base) < 1e-12, "sitting still on the balance angle: kff adds nothing");
+    c = armed_ctrl(); c.kff = 0.0001; c.speed_cmd = DRIVE_GAIN_BLEND; ctrl_update(&c, &in, &o);
+    { ctrl_t c0 = armed_ctrl(); c0.speed_cmd = DRIVE_GAIN_BLEND; ctrl_out_t o0; ctrl_update(&c0, &in, &o0);
+      CHECK(fabs((o.pid_output - o0.pid_output) - 0.0001 * 1000.0) < 1e-9, "driving (speed command at the blend speed): full kff * measured speed"); }
+    c = armed_ctrl(); c.kff = 0.0001; c.speed_cmd = -DRIVE_GAIN_BLEND; in.speed = -1000.0; ctrl_update(&c, &in, &o);
+    { ctrl_t c0 = armed_ctrl(); c0.speed_cmd = -DRIVE_GAIN_BLEND; ctrl_out_t o0; ctrl_update(&c0, &in, &o0);
+      CHECK(o.pid_output < o0.pid_output, "driving backward: reverse feedforward"); }
+    in.speed = 1000.0; in.pitch = THETA0_DEG + KFF_DEV_FULL_DEG;
+    c = armed_ctrl(); ctrl_update(&c, &in, &o); double base2 = o.pid_output;
+    c = armed_ctrl(); c.kff = 0.0001; ctrl_update(&c, &in, &o);
+    CHECK(fabs((o.pid_output - base2) - 0.0001 * 1000.0) < 1e-9, "far off the balance angle: full kff");
+    c = armed_ctrl(); c.kff = 0.01; ctrl_update(&c, &in, &o);
+    CHECK(fabs((o.pid_output - base2) - KFF_MAX * 1000.0) < 1e-9, "kff above KFF_MAX is held at KFF_MAX");
+    CHECK(ctrl_kff_scale(0.0, 0.0) == 0.0 && ctrl_kff_scale(0.0, KFF_DEV_START_DEG) == 0.0, "scale 0 at a standstill within the start band");
+    CHECK(fabs(ctrl_kff_scale(0.0, 0.5 * (KFF_DEV_START_DEG + KFF_DEV_FULL_DEG)) - 0.5) < 1e-12 && fabs(ctrl_kff_scale(150.0, 0.0) - 0.5) < 1e-12, "scale fades in halfway at half the deviation or half the blend speed");
+    in.speed = 0.0; in.pitch = THETA0_DEG;
+    /* outer loop threshold: standstill Kv inside it, driving Kv at or above it */
+    CHECK(ctrl_outer_weight(0.0, 300.0) == 0.0 && ctrl_outer_weight(299.0, 300.0) == 0.0 && ctrl_outer_weight(-299.0, 300.0) == 0.0, "outer loop: standstill values inside the threshold, either direction");
+    CHECK(ctrl_outer_weight(300.0, 300.0) == 1.0 && ctrl_outer_weight(-800.0, 300.0) == 1.0, "outer loop: driving values at and above the threshold");
+    CHECK(ctrl_outer_weight(0.0, 0.0) == 1.0 && ctrl_outer_weight(NAN, 300.0) == 0.0, "threshold 0 = always driving values; a non-finite command stays standstill");
+    /* integral reset threshold */
+    c = armed_ctrl(); in.pitch = THETA0_DEG + 3.0; in.pitch_rate = 0;
+    for (int i = 0; i < 1000; i++) ctrl_update(&c, &in, &o);        /* 1 s at 3 deg: integral about 3 deg*s */
+    CHECK(fabs(c.integral) > 2.9, "no reset threshold (0): the integral keeps building");
+    c = armed_ctrl(); c.i_reset = 1.0;
+    for (int i = 0; i < 1000; i++) { ctrl_update(&c, &in, &o); if (fabs(c.integral) > 1.0 + 1e-9) break; }
+    CHECK(fabs(c.integral) <= 1.0 + 1e-9, "reset threshold 1.0: the integral never stays above it");
+    c = armed_ctrl(); c.i_reset = 1.0;
+    int reset_seen = 0; double prev = 0;
+    for (int i = 0; i < 1000; i++) { ctrl_update(&c, &in, &o); if (fabs(c.integral) < fabs(prev)) reset_seen = 1; prev = c.integral; }
+    CHECK(reset_seen, "reset threshold: the integral drops back to 0 when it passes the threshold");
+    in.pitch = THETA0_DEG;
+    /* integral decay instead of reset, and Kv damping while rocking */
+    c = armed_ctrl(); c.i_reset = 1.0; c.i_decay_s = 1.0; in.pitch = THETA0_DEG + 3.0; in.pitch_rate = 0;
+    double peak = 0, after = 0;
+    for (int i = 0; i < 1000; i++) { ctrl_update(&c, &in, &o); if (fabs(c.integral) > peak) peak = fabs(c.integral); }
+    after = fabs(c.integral);
+    CHECK(peak > 1.0 && after > 0.5 && after < 3.0, "decay time > 0: above the ceiling the integral is pulled back gradually, not set to 0");
+    c = armed_ctrl(); in.pitch = THETA0_DEG; in.speed = 600.0; in.pitch_rate = 0;
+    ctrl_update(&c, &in, &o); double tgt_full = o.pitch_target;
+    c = armed_ctrl(); c.kv_damp_rate = 10.0; in.pitch_rate = 30.0;                  /* rocking fast: smoothed rate well above twice 10 deg/s */
+    for (int i = 0; i < 3000; i++) ctrl_update(&c, &in, &o);
+    CHECK(c.kv_scale == 0.0, "Kv damping: Kv factor goes to 0 when the pitch rate stays above twice the setting");
+    in.pitch_rate = 0.0; in.pitch = THETA0_DEG; in.speed = 600.0;
+    c = armed_ctrl(); c.kv_damp_rate = 10.0; ctrl_update(&c, &in, &o);
+    CHECK(c.kv_scale == 1.0 && fabs(o.pitch_target - tgt_full) < 1e-9, "Kv damping: calm robot keeps full Kv");
+    c = armed_ctrl(); ctrl_update(&c, &in, &o);
+    CHECK(c.kv_scale == 1.0, "Kv damping off (0): factor stays 1 whatever the rate");
+    in.speed = 0.0;
     printf("%s\n", fails ? "SOME CHECKS FAILED" : "ALL CHECKS PASSED");
     return fails != 0;
 }

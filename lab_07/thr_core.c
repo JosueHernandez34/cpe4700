@@ -24,6 +24,7 @@
 #include "imu.h"
 #include "pwm.h"
 #include "thr_shared.h"
+#include "thr_ctrl.h"
 
 #define LOOP_NS         ((long)(ROBOT_LOOP_PERIOD_S * 1e9 + 0.5))
 #define LOG_MS          ROBOT_LOG_PERIOD_MS
@@ -31,8 +32,6 @@
 #define RIGHT_CH        ROBOT_RIGHT_CH
 #define FEEDBACK_ENC    ROBOT_FEEDBACK_ENC
 #define PITCH_ZERO_DEG  ROBOT_PITCH_RAW_UPRIGHT_DEG
-#define RATE_WINDOW_STEPS ROBOT_RATE_WINDOW_STEPS
-#define RATE_FILTER     ROBOT_RATE_FILTER
 #define BTN_ZERO_SPEED  BTN_SOUTH      /* B */
 #define BTN_EXIT        BTN_START
 #define BTN_TAKE_OVER   BTN_WEST       /* X on the Lab 06 pad */
@@ -165,8 +164,14 @@ static void *control_main(void *arg)
     double last_raw = raw0;
     long long last_good_ns = now_ns();
     double pitch = wrap180(PITCH_ZERO_DEG - raw0) - T->pitch_zero;
-    double pitch_at_window = pitch, rate = 0.0;
-    int window_count = 0;
+    double rate = 0.0;
+    thr_x_t xs;                                     /* items 4, 6, 8: extra controller state (deadband offsets, exact ms counters) */
+    thr_sfilt_t sf;                                 /* item 2: speed filter */
+    thr_rate_t rt;                                  /* item 5: pitch rate from IMU updates */
+    thr_x_init(&xs);
+    thr_sfilt_reset(&sf);
+    thr_rate_reset(&rt);
+    long long prev_start_ns = 0;
 
     long hb_enc[2] = { enc_heartbeat(0), enc_heartbeat(1) };
     long long hb_enc_ns[2] = { now_ns(), now_ns() };
@@ -179,6 +184,8 @@ static void *control_main(void *arg)
 
     while (!atomic_load(&T->stop)) {
         long long t_start = now_ns();
+        double dt_s = prev_start_ns ? (double)(t_start - prev_start_ns) / 1e9 : LOOP_MS_DT;    /* item 4: measured pass-to-pass time */
+        prev_start_ns = t_start;
         long late_ns = (long)(t_start - deadline_ns);
         long t_ms = (long)((t_start - T->t0_ns) / 1000000LL);
         if (late_ns > LOOP_NS) T->n_overrun++;
@@ -213,6 +220,7 @@ static void *control_main(void *arg)
             }
             if (atomic_exchange(&tn->start_req, 0) && !run_active && !calib_active) {
                 ctrl_rearm(c);
+                thr_x_rearm(&xs);
                 stopped = 0;
                 run_no++;
                 atomic_store(&tn->run_no, run_no);
@@ -279,12 +287,7 @@ static void *control_main(void *arg)
         st_set(T, SRC_IMU, (t_imu1 - last_good_ns) > (long long)THR_LIM_IMU_MS * 1000000LL ? ST_STALE : ST_OK, imu_age);
 
         pitch = wrap180(PITCH_ZERO_DEG - raw) - T->pitch_zero;
-        if (++window_count >= RATE_WINDOW_STEPS) {
-            double rt = (pitch - pitch_at_window) / (RATE_WINDOW_STEPS * LOOP_MS_DT);
-            rate += RATE_FILTER * (rt - rate);
-            pitch_at_window = pitch;
-            window_count = 0;
-        }
+        rate = thr_rate_update(&rt, (double)(t_imu1 - T->t0_ns) / 1e9, pitch);
         if (tn && calib_active) {
             double rf = wrap180(PITCH_ZERO_DEG - raw);
             cal_sum += rf; cal_n++;
@@ -305,7 +308,7 @@ static void *control_main(void *arg)
                     if (T->save_zero) T->save_zero(zero, keep, f_raw, b_raw);   /* small file write; no run is active, motors are off */
                     T->pitch_zero = zero;
                     pitch = rf - zero;
-                    pitch_at_window = pitch; rate = 0.0; window_count = 0;
+                    thr_rate_reset(&rt); rate = 0.0;
                     atomic_store(&tn->calib_zero, zero);
                     atomic_store(&tn->calib_state, CAL_DONE);
                     atomic_fetch_add(&tn->calib_seq, 1);
@@ -313,7 +316,8 @@ static void *control_main(void *arg)
                 }
             }
         }
-        double speed = enc_get_speed(FEEDBACK_ENC);
+        double speed_raw = enc_get_speed(FEEDBACK_ENC);
+        double speed = thr_sfilt_update(&sf, (double)(t_start - T->t0_ns) / 1e9, speed_raw);    /* item 2 */
         for (int e = 0; e < 2; e++) {
             long hb = enc_heartbeat(e);
             if (hb != hb_enc[e]) { hb_enc[e] = hb; hb_enc_ns[e] = t_start; }
@@ -324,9 +328,13 @@ static void *control_main(void *arg)
         /* 3. Controller, then write exactly what is logged. */
         ctrl_in_t in = { pitch, rate, speed, steer };
         ctrl_out_t out;
+        thr_out_t tout;
         int live = 0;
+        double after_db = 0.0;
         if (run_active) {
-            live = ctrl_update(c, &in, &out);
+            live = thr_ctrl_update(c, &xs, &in, &tout, dt_s);
+            out = tout.o;
+            after_db = tout.after_db;
         } else {
             memset(&out, 0, sizeof out);
             out.pitch_target = c->theta0;
@@ -383,6 +391,7 @@ static void *control_main(void *arg)
         snap[S_SPEED_CMD] = c->speed_cmd; snap[S_SPEED] = speed; snap[S_PITCH] = pitch;
         snap[S_PITCH_TARGET] = out.pitch_target; snap[S_ERROR] = out.error; snap[S_PID] = out.pid_output;
         snap[S_LEFT] = (double)l; snap[S_RIGHT] = (double)rr; snap[S_PASS_US] = work_us;
+        snap[S_DB_OUT] = after_db; snap[S_RATE_RAW] = rt.raw; snap[S_RATE] = rate; snap[S_SPEED_RAW] = speed_raw;
         snap[S_RUN_NO] = run_no; snap[S_RUN_ACTIVE] = run_active;
         snap[S_STATE] = !run_active ? 4 : (c->tripped ? 3 : (live ? 2 : (c->armed ? 1 : 0)));
         snap[S_P_THETA0] = c->theta0; snap[S_P_KP] = c->kp; snap[S_P_KI] = c->ki; snap[S_P_KD] = c->kd;
@@ -422,7 +431,9 @@ static void *control_main(void *arg)
 
 /* ------------------------------------------------------------------ log thread */
 
-static FILE *open_run_file(thr_t *T, const double *s)
+static const char *DEBUG_HEADER = "time_ms,output_after_deadband,pitch_rate_raw_dps,pitch_rate_filtered_dps,pass_time_us,speed_before_filter\n";
+
+static FILE *open_run_file(thr_t *T, const double *s, FILE **dbg)
 {
     tune_t *tn = T->tn;
     char stamp[32];
@@ -441,6 +452,13 @@ static FILE *open_run_file(thr_t *T, const double *s)
         return NULL;
     }
     fprintf(f, "time_ms,target_speed,measured_speed,pitch_deg,pitch_target_deg,error_deg,pid_output,left_pwm,right_pwm\n");
+    char dname[260];
+    snprintf(dname, sizeof dname, "%s", tn->log_buf[idx]);
+    char *dot = strrchr(dname, '.');
+    if (dot) strcpy(dot, "_debug.csv");
+    *dbg = fopen(dname, "w");
+    if (*dbg) fputs(DEBUG_HEADER, *dbg);
+    else thr_msg(&T->ql, "Could not open %s: %s (the run goes on without it)", dname, strerror(errno));
     atomic_store(&tn->log_idx, idx);
     return f;
 }
@@ -452,6 +470,7 @@ static void *log_main(void *arg)
     block_signals();
 
     FILE *f = tn ? NULL : T->console_log;          /* console run: main opens and closes the file */
+    FILE *fd = tn ? NULL : T->console_debug;       /* debug CSV, same rule */
     int cur_run = -1;
     long tick = 0, tick0 = -1;
     double last_set[9];
@@ -475,10 +494,10 @@ static void *log_main(void *arg)
                     fflush(T->changes);
                     memcpy(last_set, now, sizeof last_set);
                 }
-                if (f && ((int)s[S_RUN_NO] != cur_run || s[S_RUN_ACTIVE] == 0.0)) { fclose(f); f = NULL; cur_run = -1; }
+                if (f && ((int)s[S_RUN_NO] != cur_run || s[S_RUN_ACTIVE] == 0.0)) { fclose(f); f = NULL; cur_run = -1; if (fd) { fclose(fd); fd = NULL; } }
                 if (!f && s[S_RUN_ACTIVE] != 0.0 && (int)s[S_RUN_NO] != cur_run) {
                     cur_run = (int)s[S_RUN_NO];
-                    f = open_run_file(T, s);
+                    f = open_run_file(T, s, &fd);
                     tick0 = tick;
                 }
             }
@@ -486,6 +505,7 @@ static void *log_main(void *arg)
                 if (tick0 < 0) tick0 = tick;
                 fprintf(f, "%ld,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n", (tick - tick0) * LOG_MS, s[S_SPEED_CMD], s[S_SPEED],
                         s[S_PITCH], s[S_PITCH_TARGET], s[S_ERROR], s[S_PID], s[S_LEFT], s[S_RIGHT]);
+                if (fd) fprintf(fd, "%ld,%.4f,%.3f,%.3f,%.0f,%.1f\n", (tick - tick0) * LOG_MS, s[S_DB_OUT], s[S_RATE_RAW], s[S_RATE], s[S_PASS_US], s[S_SPEED_RAW]);
                 T->rows_written++;
             }
         }
@@ -503,7 +523,9 @@ static void *log_main(void *arg)
         tick++;
     }
     if (tn && f) fclose(f);
+    if (tn && fd) fclose(fd);
     if (!tn && f) fflush(f);
+    if (!tn && fd) fflush(fd);
     if (T->changes) fflush(T->changes);
     return NULL;
 }

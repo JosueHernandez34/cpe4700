@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Plot Lab 07 balance runs and print plain numeric summaries (no discussion):
-    python3 plot_lab07.py lab07_*.csv
+    python3 plot_lab07.py runs/lab07_*.csv
     python3 plot_lab07.py run.csv --disturb run.csv=12.5      # disturbance applied at 12.5 s
 Writes <csv name>.png with four panels (target and measured speed, pitch and pitch target,
 PID output, left and right PWM) and prints, for the part of the run where the motors were live:

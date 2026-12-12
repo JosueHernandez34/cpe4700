@@ -41,6 +41,7 @@ typedef struct {
  * A sequence counter makes the copy consistent: the writer (control) never waits, the reader retries. ---- */
 enum {
     S_PASS, S_T_MS, S_SPEED_CMD, S_SPEED, S_PITCH, S_PITCH_TARGET, S_ERROR, S_PID, S_LEFT, S_RIGHT, S_PASS_US,
+    S_DB_OUT, S_RATE_RAW, S_RATE, S_SPEED_RAW,             /* debug CSV: output after the deadband, pitch rate unfiltered and filtered, speed before the filter */
     S_RUN_NO, S_RUN_ACTIVE, S_STATE,                       /* STATE: 0 waiting, 1 armed, 2 live, 3 tripped, 4 idle */
     S_P_THETA0, S_P_KP, S_P_KI, S_P_KD, S_P_KV, S_P_KV_SLIDER, S_P_MODE, S_P_DB, S_P_SPEEDVAL,
     S_COUNT
@@ -78,6 +79,7 @@ typedef struct thr {
     int      drive;             /* console run: sticks on */
     tune_t  *tn;                /* NULL = console run (one log for the whole run); else the tuning window */
     FILE    *console_log;       /* console run: log file, opened and closed by main, written by the log thread */
+    FILE    *console_debug;     /* console run: debug CSV, opened and closed by main, written by the log thread */
     FILE    *changes;           /* window run: settings-changes file, opened and closed by main, written by the log thread */
     int      timing;            /* 1 = timing run: PWM held at 0, no pad needed, no trip, ends after timing_secs */
     double   timing_secs;

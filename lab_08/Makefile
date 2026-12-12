@@ -10,4 +10,4 @@ test: test_voice
 .PHONY: all test
 
 wheel_demo: wheel_demo.c voice_thread.c voice_cmd.c voice_thread.h voice_cmd.h
-	gcc $(CFLAGS) -I../modules wheel_demo.c voice_thread.c voice_cmd.c ../modules/pwm.c -o $@ -L$(VOSK) -lvosk -lasound -lgpiod -lpthread -lm -Wl,-rpath,$(VOSK)
+	gcc $(CFLAGS) -I../modules wheel_demo.c voice_thread.c voice_cmd.c ../modules/pwm.c ../modules/encoder.c -o $@ -L$(VOSK) -lvosk -lasound -lgpiod -lpthread -lm -Wl,-rpath,$(VOSK)

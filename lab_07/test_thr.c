@@ -36,7 +36,7 @@ static void begin(int drive, tune_t *tn)
     T.pitch_zero = 0.0;
     T.drive = drive;
     T.tn = tn;
-    if (!tn) T.console_log = tmpfile();
+    if (!tn) { T.console_log = tmpfile(); T.console_debug = tmpfile(); }
     obuf = NULL; osz = 0;
     out = open_memstream(&obuf, &osz);
 }
@@ -123,6 +123,22 @@ static void s_normal(void)
         if (ROWS[i][7] != 0.0) live = 1;
     }
     CHECK(spaced, "row times are exactly 0, 20, 40 ... ms");
+    {   /* item 9: the debug CSV has one row per main row, same times, and real pass times */
+        rewind(T.console_debug);
+        char dl[256];
+        int dn = 0, dsame = 1, dpass = 1;
+        while (fgets(dl, sizeof dl, T.console_debug)) {
+            double tm, db, rr, rf, pu, sr;
+            if (sscanf(dl, "%lf,%lf,%lf,%lf,%lf,%lf", &tm, &db, &rr, &rf, &pu, &sr) == 6) {
+                if (dn < n && tm != ROWS[dn][0]) dsame = 0;
+                if (pu <= 0.0 || pu > 5000.0) dpass = 0;
+                dn++;
+            }
+        }
+        CHECK(dn == n, "debug CSV: one row for every main row");
+        CHECK(dsame, "debug CSV: the row times equal the main file's");
+        CHECK(dpass, "debug CSV: pass time column holds real values (0 to 5 ms)");
+    }
     CHECK(written, "every logged left and right value was written to the PWM");
     CHECK(consistent, "every row is from one pass (error = pitch target - pitch in every row)");
     CHECK(live, "the motors went live");
@@ -326,6 +342,20 @@ static void s_window(void)
     }
     printf("      run 1 file: %d lines\n", lines);
     CHECK(header_ok && lines > 20, "run 1 file has the 9-column header and rows, closed cleanly");
+    {   /* item 9: window runs write a second file next to the run file */
+        char dn[260];
+        snprintf(dn, sizeof dn, "%s", first);
+        char *dot = strrchr(dn, '.');
+        if (dot) strcpy(dot, "_debug.csv");
+        FILE *g = fopen(dn, "r");
+        int dl = 0, dh = 0;
+        if (g) {
+            while (fgets(line, sizeof line, g)) { if (dl == 0) dh = strncmp(line, "time_ms,output_after_deadband,pitch_rate_raw_dps", 48) == 0; dl++; }
+            fclose(g);
+        }
+        printf("      run 1 debug file: %d lines\n", dl);
+        CHECK(dh && dl == lines, "run 1 has a _debug.csv with its header and one row per main row");
+    }
     rewind(T.changes);
     int ch = 0;
     while (fgets(line, sizeof line, T.changes)) ch++;

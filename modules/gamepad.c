@@ -46,6 +46,7 @@ static pthread_t     thread_id;
 static char fixed_path[64];              // empty string = auto-detect
 static int  fd = -1;
 static struct input_absinfo absinfo[GP_AXIS_COUNT];
+static int axis_code[GP_AXIS_COUNT];     // evdev code per axis for the open device (AXIS_MAP, with the right-stick fallback)
 
 static void *gamepad_worker(void *arg);
 
@@ -54,7 +55,8 @@ static int test_bit(int bit, const unsigned long *bits)
     return (bits[bit / (8 * sizeof(long))] >> (bit % (8 * sizeof(long)))) & 1;
 }
 
-// True if the open device looks like a gamepad: has BTN_SOUTH and ABS_X.
+// True if the open device looks like a gamepad: has BTN_SOUTH (or BTN_TRIGGER: a pad the kernel reports as a
+// joystick, such as a Switch Pro Controller through hid-generic) and ABS_X and ABS_Y.
 static int is_gamepad(int dev_fd)
 {
     unsigned long key_bits[KEY_MAX / (8 * sizeof(long)) + 1] = {0};
@@ -64,7 +66,7 @@ static int is_gamepad(int dev_fd)
         return 0;
     if (ioctl(dev_fd, EVIOCGBIT(EV_ABS, sizeof(abs_bits)), abs_bits) < 0)
         return 0;
-    return test_bit(BTN_SOUTH, key_bits) && test_bit(ABS_X, abs_bits);
+    return (test_bit(BTN_SOUTH, key_bits) || test_bit(BTN_TRIGGER, key_bits)) && test_bit(ABS_X, abs_bits) && test_bit(ABS_Y, abs_bits);
 }
 
 // Turns a raw hardware value into the scaled value described in gamepad.h.
@@ -103,7 +105,7 @@ static void resync(void)
     unsigned long keys[KEY_MAX / (8 * sizeof(long)) + 1] = {0};
 
     for (int i = 0; i < GP_AXIS_COUNT; i++) {
-        if (ioctl(fd, EVIOCGABS(AXIS_MAP[i].code), &absinfo[i]) == 0)
+        if (ioctl(fd, EVIOCGABS(axis_code[i]), &absinfo[i]) == 0)
             atomic_store(&axis_value[i], normalize(i, absinfo[i].value));
         else
             atomic_store(&axis_value[i], 0.0);
@@ -136,6 +138,16 @@ static int open_device(void)
     if (fd < 0)
         return -1;
 
+    // Some pads (Switch Pro Controller) report the right stick as ABS_RX/ABS_RY instead of ABS_Z/ABS_RZ.
+    for (int i = 0; i < GP_AXIS_COUNT; i++)
+        axis_code[i] = AXIS_MAP[i].code;
+    {
+        unsigned long ab[ABS_MAX / (8 * sizeof(long)) + 1] = {0};
+        if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(ab)), ab) >= 0 && !test_bit(ABS_Z, ab) && test_bit(ABS_RX, ab)) {
+            axis_code[GP_AXIS_RX] = ABS_RX;
+            axis_code[GP_AXIS_RY] = ABS_RY;
+        }
+    }
     resync();
     atomic_store(&connected, true);
     return 0;
@@ -161,7 +173,7 @@ static void handle_event(const struct input_event *ev)
         atomic_store(&button_state[ev->code], (char)(ev->value != 0));
     } else if (ev->type == EV_ABS) {
         for (int i = 0; i < GP_AXIS_COUNT; i++) {
-            if (AXIS_MAP[i].code == ev->code) {
+            if (axis_code[i] == ev->code) {
                 atomic_store(&axis_value[i], normalize(i, ev->value));
                 break;
             }
